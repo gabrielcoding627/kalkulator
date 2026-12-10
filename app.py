@@ -54,16 +54,16 @@ st.markdown(
             border: 1px solid #BFDBFE;
             background-color: #EFF6FF;
             margin-bottom: 12px;
-            min-height: 120px;
+            min-height: 126px;
         }
         .kpi-label {
-            font-size: 0.85rem;
+            font-size: 0.84rem;
             font-weight: 600;
             color: #1E40AF;
             margin-bottom: 6px;
         }
         .kpi-value {
-            font-size: 1.42rem;
+            font-size: 1.38rem;
             font-weight: 800;
             color: #0F172A;
         }
@@ -100,7 +100,7 @@ st.markdown(
             margin-top: 6px;
             padding: 2px 10px;
             border-radius: 999px;
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             font-weight: 700;
         }
         .badge-blue { background-color: #2563EB; color: #FFFFFF; }
@@ -109,43 +109,54 @@ st.markdown(
         .badge-amber { background-color: #D97706; color: #FFFFFF; }
     </style>
     <div class="blue-banner">
-        <h1>Kalkulator Harga Jual Shopee Pro (Anti Rugi + Min. Beli Pcs)</h1>
-        <p>Atur harga jual ideal & minimum pembelian (Min. Beli) supaya biaya proses Rp 1.250 tidak memakan profit produkmu.</p>
+        <h1>Kalkulator Harga Jual Shopee Pro (Kompetitor + Min. Beli Pcs)</h1>
+        <p>Tentukan harga jual masuk akal dibanding kompetitor, titik impas (BEP), dan Min. Beli agar biaya Rp 1.250 tidak memakan profit.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
 
-def parse_rupiah(series):
-    def clean_val(v):
-        s = str(v).strip()
-        if not s or s.lower() in ("nan", "none", "-"):
-            return 0.0
-        s = re.sub(r"[^\d.,-]", "", s)
-        if not s:
-            return 0.0
-        if "." in s and "," in s:
-            if s.rfind(",") > s.rfind("."):
-                s = s.replace(".", "").replace(",", ".")
-            else:
-                s = s.replace(",", "")
-        elif "." in s:
-            parts = s.split(".")
-            if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
-                s = s.replace(".", "")
-        elif "," in s:
-            parts = s.split(",")
-            if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
-                s = s.replace(",", "")
-            else:
-                s = s.replace(",", ".")
-        try:
-            return float(s)
-        except ValueError:
-            return 0.0
+def norm_text(s):
+    return re.sub(r"\s+", " ", str(s).strip().lower())
 
-    return series.apply(clean_val)
+
+def clean_single_number(v):
+    s = str(v).strip()
+    if not s or s.lower() in ("nan", "none", "-"):
+        return 0.0
+    # Jika format rentang harga Shopee misal "Rp15.000 - Rp20.000", ambil harga terendah dulu
+    if re.search(r"\d\s*[-–]\s*[^\s]", s):
+        bagian = re.split(r"\s*[-–]\s*", s)
+        angka_valid = [clean_single_number(b) for b in bagian if clean_single_number(b) > 0]
+        if angka_valid:
+            return min(angka_valid)
+    s = re.sub(r"[^\d.,-]", "", s)
+    if not s:
+        return 0.0
+    if "." in s and "," in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "." in s:
+        parts = s.split(".")
+        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
+            s = s.replace(".", "")
+    elif "," in s:
+        parts = s.split(",")
+        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
+            s = s.replace(",", "")
+        else:
+            s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def parse_rupiah(series):
+    return series.apply(clean_single_number)
 
 
 def cari_kolom(columns, kandidat):
@@ -257,6 +268,7 @@ def hitung_rincian_harga(
         "biaya_tetap": biaya_tetap,
         "total_persen_biaya": total_persen_biaya,
         "harga_bep": math.ceil(harga_bep),
+        "harga_bep_bulat": bulatkan_harga(harga_bep, mode_bulat),
         "harga_mentah": harga_mentah,
         "harga_jual": harga_jual,
         "harga_coret": harga_coret,
@@ -305,15 +317,180 @@ def simulasi_harga_manual(
         else 0.0
     )
 
-    # Hitung rekomendasi Min. Beli otomatis agar tidak rugi (BEP) di harga_uji ini
     biaya_paket_tetap = biaya_proses_order + cadangan_retur_paket
     kontribusi_per_pcs = harga_uji * (1.0 - r) - hpp - biaya_packing
     if kontribusi_per_pcs <= 0:
-        min_beli_bep = None  # Rugi terus berapapun pcs-nya
+        min_beli_bep = None
     else:
         min_beli_bep = max(1, math.ceil(biaya_paket_tetap / kontribusi_per_pcs))
 
     return profit, margin, max_acos, potongan_rp, min_beli_bep, kontribusi_per_pcs
+
+
+def hitung_harga_masuk_akal(
+    harga_komp,
+    res_target,
+    hpp,
+    biaya_packing,
+    biaya_proses_order,
+    cadangan_retur_paket,
+    min_beli,
+    p_admin,
+    p_gox,
+    p_pajak,
+    p_aff,
+    p_iklan,
+    p_voucher,
+    mode_bulat,
+):
+    """Menentukan harga jual yang paling masuk akal berdasarkan Harga Kompetitor, BEP, dan Target Profit."""
+    if res_target["error"]:
+        return {
+            "harga_masuk_akal": 0.0,
+            "profit_ma": -1.0,
+            "margin_ma": 0.0,
+            "status_singkat": "ERROR BIAYA",
+            "saran": res_target["error"],
+            "warna": "loss",
+        }
+
+    h_target = res_target["harga_jual"]
+    h_bep = res_target["harga_bep"]
+    h_bep_bulat = res_target["harga_bep_bulat"]
+
+    if harga_komp <= 0:
+        return {
+            "harga_masuk_akal": h_target,
+            "profit_ma": res_target["profit_bersih"],
+            "margin_ma": res_target["margin_persen"],
+            "status_singkat": "SESUAI TARGET (Belum ada kompetitor)",
+            "saran": "Isi Harga Kompetitor untuk cek apakah harga ini masuk akal di pasaran.",
+            "warna": "primary",
+        }
+
+    # Kasus 1: Harga Target sudah <= Harga Kompetitor (Ideal!)
+    if h_target <= harga_komp:
+        selisih = harga_komp - h_target
+        if selisih >= 2000:
+            saran = (
+                f"Sangat kompetitif! Lebih murah Rp {selisih:,.0f} dari kompetitor. "
+                f"Bisa tetap di Rp {h_target:,.0f} biar cepat laku, atau naikkan sampai Rp {harga_komp - 500:,.0f} biar margin makin tebal."
+            )
+            status_s = "SANGAT KOMPETITIF (Bisa naik tipis)"
+        elif selisih > 0:
+            saran = f"Harga target sudah lebih murah Rp {selisih:,.0f} dari kompetitor & tetap capai target untung."
+            status_s = "MASUK AKAL (Unggul dari pasar)"
+        else:
+            saran = "Harga target pas sama dengan kompetitor dan sudah sesuai target untung."
+            status_s = "MASUK AKAL (Setara pasar)"
+        return {
+            "harga_masuk_akal": h_target,
+            "profit_ma": res_target["profit_bersih"],
+            "margin_ma": res_target["margin_persen"],
+            "status_singkat": status_s,
+            "saran": saran,
+            "warna": "profit",
+        }
+
+    # Kasus 2: BEP <= Harga Kompetitor < Harga Target (Masih untung di harga kompetitor, tapi di bawah target)
+    if harga_komp >= h_bep:
+        p_k, m_k, _, _, _, _ = simulasi_harga_manual(
+            harga_uji=harga_komp,
+            hpp=hpp,
+            biaya_packing=biaya_packing,
+            biaya_proses_order=biaya_proses_order,
+            cadangan_retur_paket=cadangan_retur_paket,
+            min_beli=min_beli,
+            p_admin=p_admin,
+            p_gox=p_gox,
+            p_pajak=p_pajak,
+            p_aff=p_aff,
+            p_iklan=p_iklan,
+            p_voucher=p_voucher,
+        )
+        return {
+            "harga_masuk_akal": harga_komp,
+            "profit_ma": p_k,
+            "margin_ma": m_k,
+            "status_singkat": "KOMPROMI IKUT PASAR (Untung tipis)",
+            "saran": (
+                f"Harga target Rp {h_target:,.0f} lebih mahal dari pasar. "
+                f"Paling masuk akal ikut pasar di Rp {harga_komp:,.0f} (masih untung Rp {p_k:,.0f}/pcs, margin {m_k:.1f}%)."
+            ),
+            "warna": "warn",
+        }
+
+    # Kasus 3: Harga Kompetitor < BEP (Kalau ikut kompetitor di Min. Beli sekarang bakal RUGI)
+    _, _, _, _, min_beli_bep_komp, _ = simulasi_harga_manual(
+        harga_uji=harga_komp,
+        hpp=hpp,
+        biaya_packing=biaya_packing,
+        biaya_proses_order=biaya_proses_order,
+        cadangan_retur_paket=cadangan_retur_paket,
+        min_beli=min_beli,
+        p_admin=p_admin,
+        p_gox=p_gox,
+        p_pajak=p_pajak,
+        p_aff=p_aff,
+        p_iklan=p_iklan,
+        p_voucher=p_voucher,
+    )
+
+    if min_beli_bep_komp is not None and min_beli_bep_komp <= 20:
+        # Bisa masuk di harga kompetitor asalkan Min. Beli dinaikkan!
+        p_naik, m_naik, _, _, _, _ = simulasi_harga_manual(
+            harga_uji=harga_komp,
+            hpp=hpp,
+            biaya_packing=biaya_packing,
+            biaya_proses_order=biaya_proses_order,
+            cadangan_retur_paket=cadangan_retur_paket,
+            min_beli=min_beli_bep_komp,
+            p_admin=p_admin,
+            p_gox=p_gox,
+            p_pajak=p_pajak,
+            p_aff=p_aff,
+            p_iklan=p_iklan,
+            p_voucher=p_voucher,
+        )
+        return {
+            "harga_masuk_akal": harga_komp,
+            "profit_ma": p_naik,
+            "margin_ma": m_naik,
+            "status_singkat": f"NAIKKAN MIN. BELI -> {min_beli_bep_komp} PCS",
+            "saran": (
+                f"Di Min. Beli {min_beli} pcs, ikut kompetitor Rp {harga_komp:,.0f} bakal RUGI. "
+                f"Solusi masuk akal: jual di Rp {harga_komp:,.0f} tapi wajib pasang Min. Beli {min_beli_bep_komp} pcs "
+                f"(profit Rp {p_naik:,.0f}/pcs) atau tetap Min. Beli {min_beli} pcs di harga aman Rp {h_bep_bulat:,.0f}."
+            ),
+            "warna": "warn",
+        }
+
+    # Benar-benar banting harga di bawah modal + potongan %
+    p_bep, m_bep, _, _, _, _ = simulasi_harga_manual(
+        harga_uji=h_bep_bulat,
+        hpp=hpp,
+        biaya_packing=biaya_packing,
+        biaya_proses_order=biaya_proses_order,
+        cadangan_retur_paket=cadangan_retur_paket,
+        min_beli=min_beli,
+        p_admin=p_admin,
+        p_gox=p_gox,
+        p_pajak=p_pajak,
+        p_aff=p_aff,
+        p_iklan=p_iklan,
+        p_voucher=p_voucher,
+    )
+    return {
+        "harga_masuk_akal": h_bep_bulat,
+        "profit_ma": p_bep,
+        "margin_ma": m_bep,
+        "status_singkat": "PERANG HARGA (Jangan ikut pasar!)",
+        "saran": (
+            f"Kompetitor jual Rp {harga_komp:,.0f} (di bawah BEP Rp {h_bep:,.0f} — rugi walau Min. Beli dinaikkan). "
+            f"Batas bawah masuk akal tetap di Rp {h_bep_bulat:,.0f}, atau tekan HPP/kurangi iklan/bundling produk."
+        ),
+        "warna": "loss",
+    }
 
 
 def warna_profit(col):
@@ -433,19 +610,19 @@ with st.sidebar:
 
 # --- 2 TAB UTAMA ---
 tab1, tab2 = st.tabs(
-    ["1. Kalkulator Satuan & Min. Beli", "2. Hitung Massal (Banyak Produk / Excel)"]
+    ["1. Kalkulator Satuan, Kompetitor & Min. Beli", "2. Hitung Massal + Upload File Kompetitor"]
 )
 
 # =========================================================
-# TAB 1: KALKULATOR SATUAN & MIN. BELI
+# TAB 1: KALKULATOR SATUAN, KOMPETITOR & MIN. BELI
 # =========================================================
 with tab1:
     st.markdown(
-        '<div class="section-title">1. Input Modal (HPP), Min. Beli & Target Untung</div>',
+        '<div class="section-title">1. Input Modal (HPP), Harga Kompetitor, Min. Beli & Target Untung</div>',
         unsafe_allow_html=True,
     )
 
-    in1, in2, in3, in4, in5 = st.columns([1.15, 0.85, 1.15, 1.05, 0.85])
+    in1, in2, in3 = st.columns([1.1, 1.1, 0.9])
     with in1:
         hpp_satuan = st.number_input(
             "HPP / Modal per Pcs (Rp)",
@@ -454,6 +631,14 @@ with tab1:
             step=500,
         )
     with in2:
+        harga_komp_satuan = st.number_input(
+            "Harga Kompetitor di Shopee (Rp)",
+            min_value=0,
+            value=10500,
+            step=500,
+            help="Isi harga jual rata-rata / terlaris kompetitor untuk barang yang sama. Isi 0 jika belum cek pasar.",
+        )
+    with in3:
         min_beli_satuan = st.number_input(
             "Min. Beli (Pcs)",
             min_value=1,
@@ -462,13 +647,15 @@ with tab1:
             step=1,
             help="Minimal qty checkout pembeli. Biaya proses Rp 1.250 otomatis dibagi angka ini.",
         )
-    with in3:
+
+    in4, in5, in6 = st.columns([1.1, 1.1, 0.9])
+    with in4:
         mode_target = st.radio(
             "Target untung pakai:",
             ["Nominal Rupiah (Rp)", "Margin Bersih (%)"],
             horizontal=True,
         )
-    with in4:
+    with in5:
         if mode_target == "Nominal Rupiah (Rp)":
             nilai_target = st.number_input(
                 "Target Untung / Pcs (Rp)",
@@ -484,7 +671,7 @@ with tab1:
                 value=20.0,
                 step=1.0,
             )
-    with in5:
+    with in6:
         diskon_coret = st.number_input(
             "Diskon Coret (%)",
             min_value=0.0,
@@ -512,13 +699,38 @@ with tab1:
         persen_diskon_coret=diskon_coret,
     )
 
+    ma = hitung_harga_masuk_akal(
+        harga_komp=harga_komp_satuan,
+        res_target=res,
+        hpp=hpp_satuan,
+        biaya_packing=biaya_packing,
+        biaya_proses_order=biaya_proses_order,
+        cadangan_retur_paket=cadangan_retur_paket,
+        min_beli=min_beli_satuan,
+        p_admin=persen_admin,
+        p_gox=persen_gox,
+        p_pajak=persen_pajak,
+        p_aff=persen_affiliate,
+        p_iklan=persen_iklan,
+        p_voucher=persen_voucher,
+        mode_bulat=mode_bulat,
+    )
+
     if res["error"]:
         st.error(res["error"])
     else:
         st.markdown(
-            f'<div class="section-title">2. Hasil Rekomendasi Harga Jual (Min. Beli {min_beli_satuan} Pcs)</div>',
+            f'<div class="section-title">2. Hasil Rekomendasi Harga & Analisa Kompetitor (Min. Beli {min_beli_satuan} Pcs)</div>',
             unsafe_allow_html=True,
         )
+
+        warna_map = {
+            "profit": ("kpi-profit", "badge-green"),
+            "primary": ("kpi-primary", "badge-blue"),
+            "warn": ("kpi-warn", "badge-amber"),
+            "loss": ("kpi-loss", "badge-red"),
+        }
+        ma_card_cls, ma_badge_cls = warna_map[ma["warna"]]
 
         k1, k2, k3, k4 = st.columns(4)
         with k1:
@@ -534,50 +746,60 @@ with tab1:
             )
         with k2:
             sub_coret = (
-                f"Harga awal Rp {res['harga_coret']:,.0f} (diskon {diskon_coret:.0f}%)"
+                f"Coret Rp {res['harga_coret']:,.0f} (diskon {diskon_coret:.0f}%)"
                 if diskon_coret > 0
-                else f"Total checkout {min_beli_satuan} pcs = Rp {res['total_belanja_min']:,.0f}"
+                else f"Profit target: Rp {res['profit_bersih']:,.0f}/pcs ({res['margin_persen']:.1f}%)"
             )
             st.markdown(
                 f"""
-                <div class="kpi-card kpi-primary">
-                    <div class="kpi-label">Rekomendasi Harga Jual / Pcs</div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Harga Sesuai Target Untung</div>
                     <div class="kpi-value">Rp {res['harga_jual']:,.0f}</div>
-                    <span class="kpi-badge badge-blue">{sub_coret}</span>
+                    <div class="kpi-sub">{sub_coret}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with k3:
-            p_cls = "kpi-profit" if res["profit_bersih"] >= 0 else "kpi-loss"
-            b_cls = "badge-green" if res["profit_bersih"] >= 0 else "badge-red"
             st.markdown(
                 f"""
-                <div class="kpi-card {p_cls}">
-                    <div class="kpi-label">Profit Bersih / Pcs</div>
-                    <div class="kpi-value">Rp {res['profit_bersih']:,.0f}</div>
-                    <span class="kpi-badge {b_cls}">Margin {res['margin_persen']:.1f}% • Rp {res['profit_per_order']:,.0f}/order</span>
+                <div class="kpi-card {ma_card_cls}">
+                    <div class="kpi-label">Harga Jual Masuk Akal (vs Kompetitor)</div>
+                    <div class="kpi-value">Rp {ma['harga_masuk_akal']:,.0f}</div>
+                    <span class="kpi-badge {ma_badge_cls}">{ma['status_singkat']}</span>
+                    <div class="kpi-sub">Profit: <b>Rp {ma['profit_ma']:,.0f}/pcs</b> (Margin {ma['margin_ma']:.1f}%)</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with k4:
+            komp_txt = f"Rp {harga_komp_satuan:,.0f}" if harga_komp_satuan > 0 else "Belum diisi"
             st.markdown(
                 f"""
                 <div class="kpi-card">
                     <div class="kpi-label">Batas Max Iklan (Break-Even ACOS)</div>
                     <div class="kpi-value">{res['max_acos']:.1f}%</div>
-                    <div class="kpi-sub">Kalau ACOS iklan lewat angka ini, langsung rugi.</div>
+                    <div class="kpi-sub">Kompetitor: <b>{komp_txt}</b> • Lewat Max ACOS = rugi.</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
+        # Box saran strategis langsung terbaca
+        if ma["warna"] == "profit":
+            st.success(f"**Strategi Harga:** {ma['saran']}")
+        elif ma["warna"] == "warn":
+            st.warning(f"**Strategi Harga:** {ma['saran']}")
+        elif ma["warna"] == "loss":
+            st.error(f"**Peringatan Perang Harga:** {ma['saran']}")
+        else:
+            st.info(ma["saran"])
+
         # --- BEDAH BIAYA & SIMULASI PERBANDINGAN MIN. BELI ---
         col_bedah, col_min = st.columns([1.05, 1.15])
         with col_bedah:
             st.markdown(
-                '<div class="section-title">3. Bedah Biaya per 1 Pcs Terjual</div>',
+                '<div class="section-title">3. Bedah Biaya per 1 Pcs (di Harga Target)</div>',
                 unsafe_allow_html=True,
             )
             hj = res["harga_jual"] if res["harga_jual"] > 0 else 1.0
@@ -638,13 +860,21 @@ with tab1:
                     mode_bulat=mode_bulat,
                 )
                 if not s_m["error"]:
+                    ket_komp = "-"
+                    if harga_komp_satuan > 0:
+                        if s_m["harga_jual"] <= harga_komp_satuan:
+                            ket_komp = "Menang dr Kompetitor"
+                        elif s_m["harga_bep"] <= harga_komp_satuan:
+                            ket_komp = "Masuk (Kompromi)"
+                        else:
+                            ket_komp = "Masih di atas pasar"
                     sim_min_rows.append(
                         {
                             "Min. Beli": f"{q_min} pcs",
                             "Beban 1.250/pcs": s_m["biaya_proses_pcs"],
                             "BEP / pcs": s_m["harga_bep"],
                             "Harga Jual / pcs": s_m["harga_jual"],
-                            "Profit / Order": s_m["profit_per_order"],
+                            "vs Kompetitor": ket_komp,
                         }
                     )
             st.dataframe(
@@ -653,14 +883,10 @@ with tab1:
                         "Beban 1.250/pcs": "Rp {:,.0f}",
                         "BEP / pcs": "Rp {:,.0f}",
                         "Harga Jual / pcs": "Rp {:,.0f}",
-                        "Profit / Order": "Rp {:,.0f}",
                     }
                 ),
                 use_container_width=True,
                 hide_index=True,
-            )
-            st.caption(
-                "Semakin besar **Min. Beli**, beban biaya proses Rp 1.250 per pcs makin kecil sehingga harga jual bisa dipasang lebih murah tapi profit tetap aman."
             )
 
     # --- SIMULASI CEK HARGA JUAL SENDIRI + AUTO REKOMENDASI MIN. BELI ---
@@ -669,11 +895,15 @@ with tab1:
         '<div class="section-title">4. Cek Harga Sendiri: "Kalau gw jual Rp X, wajib Min. Beli berapa pcs biar gak rugi?"</div>',
         unsafe_allow_html=True,
     )
-    default_uji = int(res["harga_jual"]) if not res["error"] else int(hpp_satuan * 1.5)
+    default_uji = (
+        int(harga_komp_satuan)
+        if harga_komp_satuan > 0
+        else (int(res["harga_jual"]) if not res["error"] else int(hpp_satuan * 1.5))
+    )
     s1, s2, s3 = st.columns([1.1, 1.45, 1.45])
     with s1:
         harga_uji = st.number_input(
-            "Harga Jual yang Lu Pengen (Rp / pcs):",
+            "Harga Jual yang Mau Dicek (Rp / pcs):",
             min_value=0,
             value=default_uji,
             step=500,
@@ -694,7 +924,6 @@ with tab1:
         p_voucher=persen_voucher,
     )
 
-    # Hitung juga rekomendasi Min. Beli untuk capai target untung (jika mode target = Rupiah)
     min_beli_target = None
     if mode_target == "Nominal Rupiah (Rp)" and nilai_target > 0:
         sisa_setelah_target = kontrib_pcs - nilai_target
@@ -747,10 +976,9 @@ with tab1:
                 unsafe_allow_html=True,
             )
 
-    # Tabel cek untung/rugi untuk beli 1 s/d 6 pcs di harga_uji tersebut
     cek_qty_rows = []
     for q_uji in [1, 2, 3, 4, 5, 6, 10]:
-        p_u, m_u, a_u, _, _, _ = simulasi_harga_manual(
+        p_u, m_u, _, _, _, _ = simulasi_harga_manual(
             harga_uji=harga_uji,
             hpp=hpp_satuan,
             biaya_packing=biaya_packing,
@@ -792,24 +1020,35 @@ with tab1:
     )
 
 # =========================================================
-# TAB 2: HITUNG MASSAL (BANYAK PRODUK / EXCEL)
+# TAB 2: HITUNG MASSAL + UPLOAD FILE HARGA KOMPETITOR
 # =========================================================
 with tab2:
     st.markdown(
-        '<div class="section-title">Hitung Harga Jual Massal (+ Atur Min. Beli per Produk)</div>',
+        '<div class="section-title">Hitung Harga Jual Massal + Bandingkan Harga Kompetitor</div>',
         unsafe_allow_html=True,
     )
     st.info(
-        "Kamu bisa langsung upload file **Master HPP (`master_hpp_shopee.xlsx`)** dari aplikasi laporan profit, "
-        "atau edit langsung daftar produk beserta kolom **Min. Beli (Pcs)** di tabel bawah ini."
+        "Upload **Master HPP** di kotak #1, lalu upload **File Harga Kompetitor** di kotak #2 "
+        "(atau langsung isi/edit kolom **Harga Kompetitor** di tabel bawah). "
+        "Kalau bingung format file kompetitor, klik tombol **Download Template Harga Kompetitor (.xlsx)** di bawah."
     )
 
-    b1, b2, b3, b4 = st.columns([1.3, 0.75, 1.15, 0.95])
-    with b1:
+    u_m1, u_m2 = st.columns(2)
+    with u_m1:
         file_massal = st.file_uploader(
-            "Upload Daftar HPP (.xlsx / .csv) — Opsional", type=["xlsx", "csv"]
+            "1. Upload Master HPP (.xlsx / .csv) — Opsional",
+            type=["xlsx", "csv"],
+            help="File berisi minimal kolom Nama Produk dan HPP / Pcs (Rp). Boleh sekalian punya kolom Harga Kompetitor.",
         )
-    with b2:
+    with u_m2:
+        file_komp = st.file_uploader(
+            "2. Upload File Harga Kompetitor (.xlsx / .csv) — Opsional",
+            type=["xlsx", "csv"],
+            help="File berisi kolom Nama Produk (+ Variasi opsional) dan Harga Kompetitor. Boleh isi beberapa toko kompetitor untuk produk yang sama.",
+        )
+
+    b1, b2, b3, b4 = st.columns([0.9, 1.15, 0.95, 0.95])
+    with b1:
         default_min_beli_massal = st.number_input(
             "Default Min. Beli (Pcs):",
             min_value=1,
@@ -817,16 +1056,15 @@ with tab2:
             value=1,
             step=1,
             key="min_beli_massal",
-            help="Bisa diubah beda-beda tiap produk di tabel bawah.",
         )
-    with b3:
+    with b2:
         mode_target_massal = st.radio(
             "Target Untung Massal:",
             ["Nominal Rupiah (Rp)", "Margin Bersih (%)"],
             horizontal=True,
             key="mode_massal",
         )
-    with b4:
+    with b3:
         if mode_target_massal == "Nominal Rupiah (Rp)":
             default_target_massal = st.number_input(
                 "Default Untung / Pcs (Rp):",
@@ -844,15 +1082,15 @@ with tab2:
                 step=1.0,
                 key="val_massal_pct",
             )
-
-    diskon_coret_massal = st.number_input(
-        "Simulasi Diskon Coret Massal (%) — isi 0 jika tidak pakai:",
-        min_value=0.0,
-        max_value=90.0,
-        value=0.0,
-        step=5.0,
-        key="coret_massal",
-    )
+    with b4:
+        diskon_coret_massal = st.number_input(
+            "Diskon Coret Massal (%):",
+            min_value=0.0,
+            max_value=90.0,
+            value=0.0,
+            step=5.0,
+            key="coret_massal",
+        )
 
     if file_massal is not None:
         try:
@@ -867,9 +1105,13 @@ with tab2:
             col_i = cari_kolom(df_in.columns, ["Iklan (%)", "Biaya Iklan (%)", "ACOS (%)"])
             col_a = cari_kolom(df_in.columns, ["Affiliate (%)", "Biaya Affiliate (%)"])
             col_m = cari_kolom(df_in.columns, ["Min. Beli (Pcs)", "Min. Beli", "Min Beli", "Minimal Beli"])
+            col_k = cari_kolom(
+                df_in.columns,
+                ["Harga Kompetitor (Rp)", "Harga Kompetitor", "Kompetitor", "Harga Pasar"],
+            )
 
             if not col_p or not col_h:
-                st.error("File harus punya minimal kolom 'Nama Produk' dan 'HPP / Pcs (Rp)'.")
+                st.error("File #1 harus punya minimal kolom 'Nama Produk' dan 'HPP / Pcs (Rp)'.")
                 st.stop()
 
             pakai_iklan_file = False
@@ -890,6 +1132,7 @@ with tab2:
                 if col_m
                 else int(default_min_beli_massal)
             )
+            komp_awal = parse_rupiah(df_in[col_k]) if col_k else 0.0
 
             df_base = pd.DataFrame(
                 {
@@ -898,6 +1141,7 @@ with tab2:
                         df_in[col_v].fillna("-").astype(str).str.strip() if col_v else "-"
                     ),
                     "HPP / Pcs (Rp)": parse_rupiah(df_in[col_h]),
+                    "Harga Kompetitor (Rp)": komp_awal,
                     "Min. Beli (Pcs)": min_beli_col,
                     "Iklan (%)": (
                         parse_rupiah(df_in[col_i]) if (col_i and pakai_iklan_file) else float(persen_iklan)
@@ -909,7 +1153,7 @@ with tab2:
                 }
             )
         except Exception as e:
-            st.error(f"Gagal membaca file: {e}")
+            st.error(f"Gagal membaca file #1: {e}")
             st.stop()
     else:
         df_base = pd.DataFrame(
@@ -918,6 +1162,7 @@ with tab2:
                     "Nama Produk": "Sendok Takar / Barang Murah",
                     "Variasi": "Satuan",
                     "HPP / Pcs (Rp)": 2500.0,
+                    "Harga Kompetitor (Rp)": 4500.0,
                     "Min. Beli (Pcs)": 3,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
@@ -927,6 +1172,7 @@ with tab2:
                     "Nama Produk": "Legging Anak",
                     "Variasi": "S - M",
                     "HPP / Pcs (Rp)": 7000.0,
+                    "Harga Kompetitor (Rp)": 13500.0,
                     "Min. Beli (Pcs)": 2,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
@@ -936,6 +1182,7 @@ with tab2:
                     "Nama Produk": "Legging Dewasa Rayon",
                     "Variasi": "Jumbo",
                     "HPP / Pcs (Rp)": 15000.0,
+                    "Harga Kompetitor (Rp)": 29000.0,
                     "Min. Beli (Pcs)": 1,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
@@ -943,6 +1190,118 @@ with tab2:
                 },
             ]
         )
+
+    # --- BACA & COCOKKAN FILE HARGA KOMPETITOR (JIKA DI-UPLOAD DI KOTAK #2) ---
+    mode_agregasi_komp = "Rata-rata Kompetitor"
+    if file_komp is not None:
+        try:
+            df_k = (
+                pd.read_csv(file_komp, dtype=str)
+                if file_komp.name.lower().endswith(".csv")
+                else pd.read_excel(file_komp, dtype=str)
+            )
+            df_k.columns = [str(c).strip() for c in df_k.columns]
+            k_cols = list(df_k.columns)
+
+            def_kp = cari_kolom(k_cols, ["Nama Produk", "Produk", "Product Name", "Title", "Judul"])
+            def_kv = cari_kolom(k_cols, ["Variasi", "Nama Variasi", "Variation"])
+            def_kh = cari_kolom(
+                k_cols,
+                [
+                    "Harga Kompetitor (Rp)",
+                    "Harga Kompetitor",
+                    "Harga Pasar",
+                    "Harga Jual",
+                    "Harga",
+                    "Price",
+                ],
+            )
+
+            if not def_kp or not def_kh:
+                st.error(
+                    "File Harga Kompetitor harus punya kolom 'Nama Produk' dan 'Harga Kompetitor' (atau 'Harga')."
+                )
+                st.write("Kolom yang terbaca di file kompetitor:", k_cols)
+            else:
+                mode_agregasi_komp = st.radio(
+                    "Jika 1 produk punya beberapa baris harga kompetitor di file, pakai:",
+                    ["Rata-rata Kompetitor", "Harga Termurah Kompetitor", "Harga Tertinggi Kompetitor"],
+                    horizontal=True,
+                )
+                with st.expander("Sesuaikan Kolom File Harga Kompetitor (Opsional)"):
+                    kc1, kc2, kc3 = st.columns(3)
+                    kol_kp = kc1.selectbox("Kolom Nama Produk:", k_cols, index=k_cols.index(def_kp))
+                    kol_kv = (
+                        kc2.selectbox("Kolom Variasi:", k_cols, index=k_cols.index(def_kv))
+                        if def_kv
+                        else None
+                    )
+                    kol_kh = kc3.selectbox("Kolom Harga Kompetitor:", k_cols, index=k_cols.index(def_kh))
+
+                df_k["_p"] = df_k[kol_kp].fillna("").astype(str).map(norm_text)
+                df_k["_h"] = parse_rupiah(df_k[kol_kh])
+                df_k = df_k[(df_k["_p"] != "") & (df_k["_h"] > 0)].copy()
+
+                agg_func = (
+                    "min"
+                    if "Termurah" in mode_agregasi_komp
+                    else ("max" if "Tertinggi" in mode_agregasi_komp else "mean")
+                )
+
+                map_k_p = df_k.groupby("_p")["_h"].agg(agg_func).to_dict()
+                map_k_pv = {}
+                if kol_kv:
+                    df_k["_v"] = (
+                        df_k[kol_kv]
+                        .fillna("-")
+                        .astype(str)
+                        .map(norm_text)
+                        .replace({"": "-", "nan": "-", "none": "-"})
+                    )
+                    map_k_pv = df_k.groupby(["_p", "_v"])["_h"].agg(agg_func).to_dict()
+
+                komp_matched = []
+                jml_cocok = 0
+                for i in range(len(df_base)):
+                    p_key = norm_text(df_base.loc[i, "Nama Produk"])
+                    v_key = norm_text(df_base.loc[i, "Variasi"])
+                    val = None
+                    if (p_key, v_key) in map_k_pv:
+                        val = map_k_pv[(p_key, v_key)]
+                    elif p_key in map_k_p:
+                        val = map_k_p[p_key]
+                    else:
+                        # Cek awalan nama produk jika sedikit beda di akhir
+                        for kp_exist, kh_exist in map_k_p.items():
+                            if len(kp_exist) >= 12 and len(p_key) >= 12:
+                                if kp_exist.startswith(p_key[:20]) or p_key.startswith(kp_exist[:20]):
+                                    val = kh_exist
+                                    break
+                    if val is not None and val > 0:
+                        komp_matched.append(round(val, 0))
+                        jml_cocok += 1
+                    else:
+                        komp_matched.append(float(df_base.loc[i, "Harga Kompetitor (Rp)"]))
+
+                df_base["Harga Kompetitor (Rp)"] = komp_matched
+                st.success(
+                    f"File Harga Kompetitor terbaca ({mode_agregasi_komp})! "
+                    f"**{jml_cocok} dari {len(df_base)} baris produk** otomatis terisi."
+                )
+        except Exception as e:
+            st.error(f"Gagal membaca file Harga Kompetitor: {e}")
+
+    # Tombol download Template Harga Kompetitor langsung dari daftar produk yang ada
+    buf_tpl_komp = io.BytesIO()
+    df_tpl_komp = df_base[["Nama Produk", "Variasi", "Harga Kompetitor (Rp)"]].copy()
+    with pd.ExcelWriter(buf_tpl_komp, engine="openpyxl") as writer:
+        df_tpl_komp.to_excel(writer, index=False, sheet_name="Harga_Kompetitor")
+    st.download_button(
+        "Download Template Harga Kompetitor (.xlsx) — Tinggal isi harga pasar di Excel lalu upload ke kotak #2",
+        data=buf_tpl_komp.getvalue(),
+        file_name="template_harga_kompetitor.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
     label_target_col = (
         "Target Untung (Rp)"
@@ -953,6 +1312,7 @@ with tab2:
 
     massal_key = (
         f"massal_{file_massal.name if file_massal else 'sample'}"
+        f"_{file_komp.name if file_komp else 'nokomp'}_{mode_agregasi_komp}"
         f"_{default_min_beli_massal}_{mode_target_massal}_{default_target_massal}"
         f"_{persen_iklan}_{persen_affiliate}"
     )
@@ -962,6 +1322,7 @@ with tab2:
         num_rows="dynamic",
         column_config={
             "HPP / Pcs (Rp)": st.column_config.NumberColumn(min_value=0, step=500, format="Rp %d"),
+            "Harga Kompetitor (Rp)": st.column_config.NumberColumn(min_value=0, step=500, format="Rp %d"),
             "Min. Beli (Pcs)": st.column_config.NumberColumn(min_value=1, max_value=100, step=1, format="%d pcs"),
             "Iklan (%)": st.column_config.NumberColumn(min_value=0.0, max_value=80.0, step=0.5, format="%.1f%%"),
             "Affiliate (%)": st.column_config.NumberColumn(min_value=0.0, max_value=50.0, step=0.5, format="%.1f%%"),
@@ -978,6 +1339,7 @@ with tab2:
     hasil_list = []
     for _, row in edited_massal.iterrows():
         hpp_r = float(row["HPP / Pcs (Rp)"]) if pd.notna(row["HPP / Pcs (Rp)"]) else 0.0
+        komp_r = float(row["Harga Kompetitor (Rp)"]) if pd.notna(row["Harga Kompetitor (Rp)"]) else 0.0
         min_r = max(1, int(row["Min. Beli (Pcs)"])) if pd.notna(row["Min. Beli (Pcs)"]) else 1
         ikl_r = float(row["Iklan (%)"]) if pd.notna(row["Iklan (%)"]) else 0.0
         aff_r = float(row["Affiliate (%)"]) if pd.notna(row["Affiliate (%)"]) else 0.0
@@ -1000,6 +1362,22 @@ with tab2:
             mode_bulat=mode_bulat,
             persen_diskon_coret=diskon_coret_massal,
         )
+        ma_r = hitung_harga_masuk_akal(
+            harga_komp=komp_r,
+            res_target=r_calc,
+            hpp=hpp_r,
+            biaya_packing=biaya_packing,
+            biaya_proses_order=biaya_proses_order,
+            cadangan_retur_paket=cadangan_retur_paket,
+            min_beli=min_r,
+            p_admin=persen_admin,
+            p_gox=persen_gox,
+            p_pajak=persen_pajak,
+            p_aff=aff_r,
+            p_iklan=ikl_r,
+            p_voucher=persen_voucher,
+            mode_bulat=mode_bulat,
+        )
 
         if r_calc["error"]:
             hasil_list.append(
@@ -1008,40 +1386,46 @@ with tab2:
                     "Variasi": row["Variasi"],
                     "HPP (Rp)": hpp_r,
                     "Min. Beli": min_r,
-                    "Beban 1.250/pcs": biaya_proses_order / min_r,
+                    "Harga Kompetitor": komp_r,
                     "Harga BEP / Pcs": 0.0,
-                    "Rekomendasi Harga / Pcs": 0.0,
-                    "Harga Coret": 0.0,
-                    "Profit / Pcs (Rp)": -1.0,
-                    "Profit / Order (Rp)": -1.0,
+                    "Harga Target": 0.0,
+                    "Harga Masuk Akal": 0.0,
+                    "Profit (Masuk Akal)": -1.0,
                     "Margin (%)": 0.0,
-                    "Max ACOS (%)": 0.0,
-                    "Status": "Persen biaya+margin >= 100%",
+                    "Harga Coret": 0.0,
+                    "Analisa Pasar": "Persen biaya+margin >= 100%",
                 }
             )
         else:
+            h_coret_ma = (
+                bulatkan_harga(
+                    ma_r["harga_masuk_akal"] / (1.0 - diskon_coret_massal / 100.0),
+                    mode_bulat,
+                )
+                if 0 < diskon_coret_massal < 99
+                else ma_r["harga_masuk_akal"]
+            )
             hasil_list.append(
                 {
                     "Nama Produk": row["Nama Produk"],
                     "Variasi": row["Variasi"],
                     "HPP (Rp)": hpp_r,
                     "Min. Beli": min_r,
-                    "Beban 1.250/pcs": r_calc["biaya_proses_pcs"],
+                    "Harga Kompetitor": komp_r,
                     "Harga BEP / Pcs": r_calc["harga_bep"],
-                    "Rekomendasi Harga / Pcs": r_calc["harga_jual"],
-                    "Harga Coret": r_calc["harga_coret"],
-                    "Profit / Pcs (Rp)": r_calc["profit_bersih"],
-                    "Profit / Order (Rp)": r_calc["profit_per_order"],
-                    "Margin (%)": r_calc["margin_persen"],
-                    "Max ACOS (%)": r_calc["max_acos"],
-                    "Status": "AMAN",
+                    "Harga Target": r_calc["harga_jual"],
+                    "Harga Masuk Akal": ma_r["harga_masuk_akal"],
+                    "Profit (Masuk Akal)": ma_r["profit_ma"],
+                    "Margin (%)": ma_r["margin_ma"],
+                    "Harga Coret": h_coret_ma,
+                    "Analisa Pasar": ma_r["status_singkat"],
                 }
             )
 
     df_hasil_massal = pd.DataFrame(hasil_list)
 
     st.markdown(
-        '<div class="section-title">Hasil Rekomendasi Harga Jual Massal</div>',
+        '<div class="section-title">Hasil Rekomendasi Harga Jual Masuk Akal (Massal)</div>',
         unsafe_allow_html=True,
     )
     st.dataframe(
@@ -1049,16 +1433,15 @@ with tab2:
             {
                 "HPP (Rp)": "Rp {:,.0f}",
                 "Min. Beli": "{:d} pcs",
-                "Beban 1.250/pcs": "Rp {:,.0f}",
+                "Harga Kompetitor": "Rp {:,.0f}",
                 "Harga BEP / Pcs": "Rp {:,.0f}",
-                "Rekomendasi Harga / Pcs": "Rp {:,.0f}",
-                "Harga Coret": "Rp {:,.0f}",
-                "Profit / Pcs (Rp)": "Rp {:,.0f}",
-                "Profit / Order (Rp)": "Rp {:,.0f}",
+                "Harga Target": "Rp {:,.0f}",
+                "Harga Masuk Akal": "Rp {:,.0f}",
+                "Profit (Masuk Akal)": "Rp {:,.0f}",
                 "Margin (%)": "{:.1f}%",
-                "Max ACOS (%)": "{:.1f}%",
+                "Harga Coret": "Rp {:,.0f}",
             }
-        ).apply(warna_profit, subset=["Profit / Pcs (Rp)", "Profit / Order (Rp)", "Margin (%)"]),
+        ).apply(warna_profit, subset=["Profit (Masuk Akal)", "Margin (%)"]),
         use_container_width=True,
         hide_index=True,
     )
