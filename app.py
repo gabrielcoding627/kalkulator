@@ -54,7 +54,7 @@ st.markdown(
             border: 1px solid #BFDBFE;
             background-color: #EFF6FF;
             margin-bottom: 12px;
-            min-height: 118px;
+            min-height: 120px;
         }
         .kpi-label {
             font-size: 0.85rem;
@@ -63,7 +63,7 @@ st.markdown(
             margin-bottom: 6px;
         }
         .kpi-value {
-            font-size: 1.45rem;
+            font-size: 1.42rem;
             font-weight: 800;
             color: #0F172A;
         }
@@ -109,8 +109,8 @@ st.markdown(
         .badge-amber { background-color: #D97706; color: #FFFFFF; }
     </style>
     <div class="blue-banner">
-        <h1>Kalkulator Harga Jual Shopee Pro (Anti Rugi & Presisi)</h1>
-        <p>Tentukan harga jual ideal, titik impas (BEP), batas maksimal iklan (Max ACOS), dan simulasi harga coret secara akurat.</p>
+        <h1>Kalkulator Harga Jual Shopee Pro (Anti Rugi + Min. Beli Pcs)</h1>
+        <p>Atur harga jual ideal & minimum pembelian (Min. Beli) supaya biaya proses Rp 1.250 tidak memakan profit produkmu.</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -179,8 +179,9 @@ def bulatkan_harga(harga, mode):
 def hitung_rincian_harga(
     hpp,
     biaya_packing,
-    biaya_proses_pcs,
-    cadangan_retur_pcs,
+    biaya_proses_order,
+    cadangan_retur_paket,
+    min_beli,
     p_admin,
     p_gox,
     p_pajak,
@@ -192,13 +193,19 @@ def hitung_rincian_harga(
     mode_bulat,
     persen_diskon_coret=0.0,
 ):
+    min_beli = max(1, int(min_beli))
+    biaya_proses_pcs = biaya_proses_order / min_beli
+    cadangan_retur_pcs = cadangan_retur_paket / min_beli
     biaya_tetap = hpp + biaya_packing + biaya_proses_pcs + cadangan_retur_pcs
+
     total_persen_biaya = p_admin + p_gox + p_pajak + p_aff + p_iklan + p_voucher
     r = total_persen_biaya / 100.0
     r_non_iklan = (p_admin + p_gox + p_pajak + p_aff + p_voucher) / 100.0
 
     if r >= 1.0:
-        return {"error": f"Total potongan ({total_persen_biaya:.1f}%) mencapai 100% atau lebih. Tidak mungkin untung."}
+        return {
+            "error": f"Total potongan ({total_persen_biaya:.1f}%) mencapai 100% atau lebih. Tidak mungkin untung."
+        }
 
     harga_bep = biaya_tetap / (1.0 - r)
 
@@ -217,7 +224,6 @@ def hitung_rincian_harga(
 
     harga_jual = bulatkan_harga(harga_mentah, mode_bulat)
 
-    # Hitung rincian akurat pada harga jual final (setelah pembulatan)
     rp_admin = harga_jual * (p_admin / 100.0)
     rp_gox = harga_jual * (p_gox / 100.0)
     rp_pajak = harga_jual * (p_pajak / 100.0)
@@ -226,16 +232,16 @@ def hitung_rincian_harga(
     rp_voucher = harga_jual * (p_voucher / 100.0)
     total_potongan_persen = rp_admin + rp_gox + rp_pajak + rp_aff + rp_iklan + rp_voucher
     profit_bersih = harga_jual - biaya_tetap - total_potongan_persen
+    profit_per_order = profit_bersih * min_beli
+    total_belanja_min = harga_jual * min_beli
     margin_persen = (profit_bersih / harga_jual * 100.0) if harga_jual > 0 else 0.0
 
-    # Batas maksimal ACOS (biaya iklan %) sebelum profit menyentuh Rp 0
     max_acos = (
         ((harga_jual * (1.0 - r_non_iklan) - biaya_tetap) / harga_jual * 100.0)
         if harga_jual > 0
         else 0.0
     )
 
-    # Harga coret (harga sebelum diskon etalase)
     if 0 < persen_diskon_coret < 99:
         harga_coret = bulatkan_harga(
             harga_jual / (1.0 - persen_diskon_coret / 100.0), mode_bulat
@@ -245,12 +251,16 @@ def hitung_rincian_harga(
 
     return {
         "error": None,
+        "min_beli": min_beli,
+        "biaya_proses_pcs": biaya_proses_pcs,
+        "cadangan_retur_pcs": cadangan_retur_pcs,
         "biaya_tetap": biaya_tetap,
         "total_persen_biaya": total_persen_biaya,
         "harga_bep": math.ceil(harga_bep),
         "harga_mentah": harga_mentah,
         "harga_jual": harga_jual,
         "harga_coret": harga_coret,
+        "total_belanja_min": total_belanja_min,
         "rp_admin": rp_admin,
         "rp_gox": rp_gox,
         "rp_pajak": rp_pajak,
@@ -259,6 +269,7 @@ def hitung_rincian_harga(
         "rp_voucher": rp_voucher,
         "total_potongan_persen": total_potongan_persen,
         "profit_bersih": profit_bersih,
+        "profit_per_order": profit_per_order,
         "margin_persen": margin_persen,
         "max_acos": max_acos,
     }
@@ -268,8 +279,9 @@ def simulasi_harga_manual(
     harga_uji,
     hpp,
     biaya_packing,
-    biaya_proses_pcs,
-    cadangan_retur_pcs,
+    biaya_proses_order,
+    cadangan_retur_paket,
+    min_beli,
     p_admin,
     p_gox,
     p_pajak,
@@ -277,7 +289,11 @@ def simulasi_harga_manual(
     p_iklan,
     p_voucher,
 ):
+    min_beli = max(1, int(min_beli))
+    biaya_proses_pcs = biaya_proses_order / min_beli
+    cadangan_retur_pcs = cadangan_retur_paket / min_beli
     biaya_tetap = hpp + biaya_packing + biaya_proses_pcs + cadangan_retur_pcs
+
     r = (p_admin + p_gox + p_pajak + p_aff + p_iklan + p_voucher) / 100.0
     r_non_iklan = (p_admin + p_gox + p_pajak + p_aff + p_voucher) / 100.0
     potongan_rp = harga_uji * r
@@ -288,7 +304,16 @@ def simulasi_harga_manual(
         if harga_uji > 0
         else 0.0
     )
-    return profit, margin, max_acos, potongan_rp
+
+    # Hitung rekomendasi Min. Beli otomatis agar tidak rugi (BEP) di harga_uji ini
+    biaya_paket_tetap = biaya_proses_order + cadangan_retur_paket
+    kontribusi_per_pcs = harga_uji * (1.0 - r) - hpp - biaya_packing
+    if kontribusi_per_pcs <= 0:
+        min_beli_bep = None  # Rugi terus berapapun pcs-nya
+    else:
+        min_beli_bep = max(1, math.ceil(biaya_paket_tetap / kontribusi_per_pcs))
+
+    return profit, margin, max_acos, potongan_rp, min_beli_bep, kontribusi_per_pcs
 
 
 def warna_profit(col):
@@ -338,7 +363,7 @@ with st.sidebar:
         max_value=80.0,
         value=10.0,
         step=0.5,
-        help="Alokasi biaya iklan dari harga jual. Jika organik (tanpa iklan), isi 0.",
+        help="Alokasi biaya iklan dari harga jual. Jika organik (tanpa iklan), ubah ke 0.",
     )
     persen_voucher = st.number_input(
         "Voucher Toko / Promo Penjual (%)",
@@ -355,15 +380,11 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
     biaya_proses_order = st.number_input(
-        "Biaya Proses per Pesanan (Rp)", min_value=0, value=1250, step=50
-    )
-    rata2_qty_order = st.number_input(
-        "Rata-rata Qty per Pesanan (Pcs)",
-        min_value=1.0,
-        max_value=100.0,
-        value=1.0,
-        step=0.5,
-        help="Jika 1 pembeli biasanya beli 1 pcs biarkan 1. Jika rata-rata beli 2 pcs per checkout, isi 2 agar biaya proses Rp 1.250 dibagi 2.",
+        "Biaya Proses per Pesanan (Rp)",
+        min_value=0,
+        value=1250,
+        step=50,
+        help="Otomatis dibagi dengan angka Min. Beli (Pcs) di setiap produk.",
     )
     biaya_packing = st.number_input(
         "Biaya Packing / Lakban per Pcs (Rp)", min_value=0, value=500, step=100
@@ -385,13 +406,12 @@ with st.sidebar:
         step=1000,
         help="Ongkir retur + kerugian packing per 1 paket retur.",
     )
-
-    biaya_proses_pcs = biaya_proses_order / rata2_qty_order
-    cadangan_retur_pcs = (biaya_per_paket_retur * (persen_retur / 100.0)) / rata2_qty_order
+    cadangan_retur_paket = biaya_per_paket_retur * (persen_retur / 100.0)
 
     st.caption(
-        f"Biaya proses/pcs: **Rp {biaya_proses_pcs:,.0f}** • "
-        f"Cadangan retur/pcs: **Rp {cadangan_retur_pcs:,.0f}**"
+        f"Beban tetap per checkout: **Rp {biaya_proses_order:,.0f}** (proses) + "
+        f"**Rp {cadangan_retur_paket:,.0f}** (cadangan retur). "
+        "Keduanya otomatis dibagi **Min. Beli (Pcs)**."
     )
 
     st.divider()
@@ -413,38 +433,47 @@ with st.sidebar:
 
 # --- 2 TAB UTAMA ---
 tab1, tab2 = st.tabs(
-    ["1. Kalkulator Satuan & Cek Harga", "2. Hitung Massal (Banyak Produk / Excel)"]
+    ["1. Kalkulator Satuan & Min. Beli", "2. Hitung Massal (Banyak Produk / Excel)"]
 )
 
 # =========================================================
-# TAB 1: KALKULATOR SATUAN & SIMULASI
+# TAB 1: KALKULATOR SATUAN & MIN. BELI
 # =========================================================
 with tab1:
     st.markdown(
-        '<div class="section-title">1. Input Modal (HPP) & Target Untung</div>',
+        '<div class="section-title">1. Input Modal (HPP), Min. Beli & Target Untung</div>',
         unsafe_allow_html=True,
     )
 
-    in1, in2, in3, in4 = st.columns([1.3, 1.2, 1.1, 1.0])
+    in1, in2, in3, in4, in5 = st.columns([1.15, 0.85, 1.15, 1.05, 0.85])
     with in1:
         hpp_satuan = st.number_input(
-            "HPP / Modal Produk per Pcs (Rp)",
+            "HPP / Modal per Pcs (Rp)",
             min_value=0,
-            value=10000,
+            value=5000,
             step=500,
         )
     with in2:
+        min_beli_satuan = st.number_input(
+            "Min. Beli (Pcs)",
+            min_value=1,
+            max_value=100,
+            value=2,
+            step=1,
+            help="Minimal qty checkout pembeli. Biaya proses Rp 1.250 otomatis dibagi angka ini.",
+        )
+    with in3:
         mode_target = st.radio(
-            "Mau tentukan untung pakai:",
+            "Target untung pakai:",
             ["Nominal Rupiah (Rp)", "Margin Bersih (%)"],
             horizontal=True,
         )
-    with in3:
+    with in4:
         if mode_target == "Nominal Rupiah (Rp)":
             nilai_target = st.number_input(
-                "Target Untung Bersih / Pcs (Rp)",
+                "Target Untung / Pcs (Rp)",
                 min_value=0,
-                value=4000,
+                value=2000,
                 step=500,
             )
         else:
@@ -455,9 +484,9 @@ with tab1:
                 value=20.0,
                 step=1.0,
             )
-    with in4:
+    with in5:
         diskon_coret = st.number_input(
-            "Simulasi Diskon Coret (%)",
+            "Diskon Coret (%)",
             min_value=0.0,
             max_value=90.0,
             value=0.0,
@@ -468,8 +497,9 @@ with tab1:
     res = hitung_rincian_harga(
         hpp=hpp_satuan,
         biaya_packing=biaya_packing,
-        biaya_proses_pcs=biaya_proses_pcs,
-        cadangan_retur_pcs=cadangan_retur_pcs,
+        biaya_proses_order=biaya_proses_order,
+        cadangan_retur_paket=cadangan_retur_paket,
+        min_beli=min_beli_satuan,
         p_admin=persen_admin,
         p_gox=persen_gox,
         p_pajak=persen_pajak,
@@ -486,7 +516,7 @@ with tab1:
         st.error(res["error"])
     else:
         st.markdown(
-            '<div class="section-title">2. Hasil Rekomendasi Harga Jual</div>',
+            f'<div class="section-title">2. Hasil Rekomendasi Harga Jual (Min. Beli {min_beli_satuan} Pcs)</div>',
             unsafe_allow_html=True,
         )
 
@@ -495,23 +525,23 @@ with tab1:
             st.markdown(
                 f"""
                 <div class="kpi-card kpi-warn">
-                    <div class="kpi-label">Harga BEP (Anti Rugi / Untung Rp 0)</div>
+                    <div class="kpi-label">Harga BEP / Pcs (Anti Rugi)</div>
                     <div class="kpi-value">Rp {res['harga_bep']:,.0f}</div>
-                    <div class="kpi-sub">Jangan jual di bawah harga ini!</div>
+                    <div class="kpi-sub">Beban proses: Rp {biaya_proses_order:,.0f} ÷ {min_beli_satuan} = <b>Rp {res['biaya_proses_pcs']:,.0f}/pcs</b></div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with k2:
             sub_coret = (
-                f"Pasang harga awal Rp {res['harga_coret']:,.0f} (diskon {diskon_coret:.0f}%)"
+                f"Harga awal Rp {res['harga_coret']:,.0f} (diskon {diskon_coret:.0f}%)"
                 if diskon_coret > 0
-                else f"Harga mentah: Rp {res['harga_mentah']:,.0f}"
+                else f"Total checkout {min_beli_satuan} pcs = Rp {res['total_belanja_min']:,.0f}"
             )
             st.markdown(
                 f"""
                 <div class="kpi-card kpi-primary">
-                    <div class="kpi-label">Rekomendasi Harga Jual</div>
+                    <div class="kpi-label">Rekomendasi Harga Jual / Pcs</div>
                     <div class="kpi-value">Rp {res['harga_jual']:,.0f}</div>
                     <span class="kpi-badge badge-blue">{sub_coret}</span>
                 </div>
@@ -524,9 +554,9 @@ with tab1:
             st.markdown(
                 f"""
                 <div class="kpi-card {p_cls}">
-                    <div class="kpi-label">Profit Bersih per Pcs</div>
+                    <div class="kpi-label">Profit Bersih / Pcs</div>
                     <div class="kpi-value">Rp {res['profit_bersih']:,.0f}</div>
-                    <span class="kpi-badge {b_cls}">Margin Bersih {res['margin_persen']:.1f}%</span>
+                    <span class="kpi-badge {b_cls}">Margin {res['margin_persen']:.1f}% • Rp {res['profit_per_order']:,.0f}/order</span>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -543,59 +573,119 @@ with tab1:
                 unsafe_allow_html=True,
             )
 
-        # --- TABEL RINCIAN POTONGAN PER PCS ---
-        st.markdown(
-            '<div class="section-title">3. Rincian Bedah Biaya per 1 Pcs Terjual</div>',
-            unsafe_allow_html=True,
-        )
-        hj = res["harga_jual"] if res["harga_jual"] > 0 else 1.0
-        rincian_rows = [
-            ("Harga Jual ke Pembeli", 100.0, res["harga_jual"]),
-            ("(-) HPP / Modal Produk", hpp_satuan / hj * 100, -hpp_satuan),
-            ("(-) Biaya Packing", biaya_packing / hj * 100, -biaya_packing),
-            ("(-) Biaya Proses Pesanan (per pcs)", biaya_proses_pcs / hj * 100, -biaya_proses_pcs),
-            ("(-) Cadangan Risiko Retur", cadangan_retur_pcs / hj * 100, -cadangan_retur_pcs),
-            ("(-) Biaya Admin Shopee", persen_admin, -res["rp_admin"]),
-            ("(-) Biaya GOX / Gratis Ongkir Xtra", persen_gox, -res["rp_gox"]),
-            ("(-) Pajak Shopee / PPh 22", persen_pajak, -res["rp_pajak"]),
-            ("(-) Komisi Affiliate", persen_affiliate, -res["rp_aff"]),
-            ("(-) Budget Iklan / ACOS", persen_iklan, -res["rp_iklan"]),
-            ("(-) Voucher Toko", persen_voucher, -res["rp_voucher"]),
-            ("(=) SISA PROFIT BERSIH / PCS", res["margin_persen"], res["profit_bersih"]),
-        ]
-        df_rincian = pd.DataFrame(
-            rincian_rows, columns=["Komponen", "% dari Harga Jual", "Nominal per Pcs (Rp)"]
-        )
-        st.dataframe(
-            df_rincian.style.format(
-                {"% dari Harga Jual": "{:.2f}%", "Nominal per Pcs (Rp)": "Rp {:,.0f}"}
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
+        # --- BEDAH BIAYA & SIMULASI PERBANDINGAN MIN. BELI ---
+        col_bedah, col_min = st.columns([1.05, 1.15])
+        with col_bedah:
+            st.markdown(
+                '<div class="section-title">3. Bedah Biaya per 1 Pcs Terjual</div>',
+                unsafe_allow_html=True,
+            )
+            hj = res["harga_jual"] if res["harga_jual"] > 0 else 1.0
+            rincian_rows = [
+                ("Harga Jual ke Pembeli", 100.0, res["harga_jual"]),
+                ("(-) HPP / Modal Produk", hpp_satuan / hj * 100, -hpp_satuan),
+                ("(-) Biaya Packing", biaya_packing / hj * 100, -biaya_packing),
+                (
+                    f"(-) Biaya Proses (Rp {biaya_proses_order:,.0f} ÷ {min_beli_satuan} pcs)",
+                    res["biaya_proses_pcs"] / hj * 100,
+                    -res["biaya_proses_pcs"],
+                ),
+                (
+                    f"(-) Cadangan Retur (÷ {min_beli_satuan} pcs)",
+                    res["cadangan_retur_pcs"] / hj * 100,
+                    -res["cadangan_retur_pcs"],
+                ),
+                ("(-) Biaya Admin Shopee", persen_admin, -res["rp_admin"]),
+                ("(-) Biaya GOX / Gratis Ongkir Xtra", persen_gox, -res["rp_gox"]),
+                ("(-) Pajak Shopee / PPh 22", persen_pajak, -res["rp_pajak"]),
+                ("(-) Komisi Affiliate", persen_affiliate, -res["rp_aff"]),
+                ("(-) Budget Iklan / ACOS", persen_iklan, -res["rp_iklan"]),
+                ("(-) Voucher Toko", persen_voucher, -res["rp_voucher"]),
+                ("(=) SISA PROFIT BERSIH / PCS", res["margin_persen"], res["profit_bersih"]),
+            ]
+            df_rincian = pd.DataFrame(
+                rincian_rows, columns=["Komponen", "% Harga", "Nominal (Rp)"]
+            )
+            st.dataframe(
+                df_rincian.style.format(
+                    {"% Harga": "{:.2f}%", "Nominal (Rp)": "Rp {:,.0f}"}
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
 
-    # --- SIMULASI CEK HARGA JUAL SENDIRI / KOMPETITOR ---
+        with col_min:
+            st.markdown(
+                '<div class="section-title">Simulasi Beda Min. Beli (Biar Gak Berat di Rp 1.250)</div>',
+                unsafe_allow_html=True,
+            )
+            sim_min_rows = []
+            for q_min in [1, 2, 3, 4, 5, 6, 10]:
+                s_m = hitung_rincian_harga(
+                    hpp=hpp_satuan,
+                    biaya_packing=biaya_packing,
+                    biaya_proses_order=biaya_proses_order,
+                    cadangan_retur_paket=cadangan_retur_paket,
+                    min_beli=q_min,
+                    p_admin=persen_admin,
+                    p_gox=persen_gox,
+                    p_pajak=persen_pajak,
+                    p_aff=persen_affiliate,
+                    p_iklan=persen_iklan,
+                    p_voucher=persen_voucher,
+                    mode_target=mode_target,
+                    nilai_target=nilai_target,
+                    mode_bulat=mode_bulat,
+                )
+                if not s_m["error"]:
+                    sim_min_rows.append(
+                        {
+                            "Min. Beli": f"{q_min} pcs",
+                            "Beban 1.250/pcs": s_m["biaya_proses_pcs"],
+                            "BEP / pcs": s_m["harga_bep"],
+                            "Harga Jual / pcs": s_m["harga_jual"],
+                            "Profit / Order": s_m["profit_per_order"],
+                        }
+                    )
+            st.dataframe(
+                pd.DataFrame(sim_min_rows).style.format(
+                    {
+                        "Beban 1.250/pcs": "Rp {:,.0f}",
+                        "BEP / pcs": "Rp {:,.0f}",
+                        "Harga Jual / pcs": "Rp {:,.0f}",
+                        "Profit / Order": "Rp {:,.0f}",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "Semakin besar **Min. Beli**, beban biaya proses Rp 1.250 per pcs makin kecil sehingga harga jual bisa dipasang lebih murah tapi profit tetap aman."
+            )
+
+    # --- SIMULASI CEK HARGA JUAL SENDIRI + AUTO REKOMENDASI MIN. BELI ---
     st.divider()
     st.markdown(
-        '<div class="section-title">4. Cek Cepat: "Kalau gw jual di harga Rp X, untung atau rugi?"</div>',
+        '<div class="section-title">4. Cek Harga Sendiri: "Kalau gw jual Rp X, wajib Min. Beli berapa pcs biar gak rugi?"</div>',
         unsafe_allow_html=True,
     )
     default_uji = int(res["harga_jual"]) if not res["error"] else int(hpp_satuan * 1.5)
-    s1, s2, s3 = st.columns([1.2, 1.4, 1.4])
+    s1, s2, s3 = st.columns([1.1, 1.45, 1.45])
     with s1:
         harga_uji = st.number_input(
-            "Masukkan Harga Jual yang Mau Dicek (Rp):",
+            "Harga Jual yang Lu Pengen (Rp / pcs):",
             min_value=0,
             value=default_uji,
             step=500,
         )
 
-    prof_uji, marg_uji, acos_uji, pot_uji = simulasi_harga_manual(
+    prof_uji, marg_uji, acos_uji, pot_uji, min_beli_bep, kontrib_pcs = simulasi_harga_manual(
         harga_uji=harga_uji,
         hpp=hpp_satuan,
         biaya_packing=biaya_packing,
-        biaya_proses_pcs=biaya_proses_pcs,
-        cadangan_retur_pcs=cadangan_retur_pcs,
+        biaya_proses_order=biaya_proses_order,
+        cadangan_retur_paket=cadangan_retur_paket,
+        min_beli=min_beli_satuan,
         p_admin=persen_admin,
         p_gox=persen_gox,
         p_pajak=persen_pajak,
@@ -604,6 +694,16 @@ with tab1:
         p_voucher=persen_voucher,
     )
 
+    # Hitung juga rekomendasi Min. Beli untuk capai target untung (jika mode target = Rupiah)
+    min_beli_target = None
+    if mode_target == "Nominal Rupiah (Rp)" and nilai_target > 0:
+        sisa_setelah_target = kontrib_pcs - nilai_target
+        if sisa_setelah_target > 0:
+            min_beli_target = max(
+                1,
+                math.ceil((biaya_proses_order + cadangan_retur_paket) / sisa_setelah_target),
+            )
+
     with s2:
         uji_cls = "kpi-profit" if prof_uji >= 0 else "kpi-loss"
         uji_badge = "badge-green" if prof_uji >= 0 else "badge-red"
@@ -611,63 +711,127 @@ with tab1:
         st.markdown(
             f"""
             <div class="kpi-card {uji_cls}">
-                <div class="kpi-label">Hasil di Harga Rp {harga_uji:,.0f} ({uji_lbl})</div>
+                <div class="kpi-label">Hasil di Harga Rp {harga_uji:,.0f} (Min. Beli {min_beli_satuan} pcs) — {uji_lbl}</div>
                 <div class="kpi-value">Rp {prof_uji:,.0f} / pcs</div>
-                <span class="kpi-badge {uji_badge}">Margin {marg_uji:.1f}%</span>
+                <span class="kpi-badge {uji_badge}">Margin {marg_uji:.1f}% • Rp {(prof_uji * min_beli_satuan):,.0f}/order</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
     with s3:
-        st.markdown(
-            f"""
-            <div class="kpi-card">
-                <div class="kpi-label">Total Potongan % + Batas Max ACOS</div>
-                <div class="kpi-value">Max ACOS {acos_uji:.1f}%</div>
-                <div class="kpi-sub">Total potongan persen di harga ini: Rp {pot_uji:,.0f} / pcs</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        if min_beli_bep is None:
+            st.markdown(
+                f"""
+                <div class="kpi-card kpi-loss">
+                    <div class="kpi-label">Rekomendasi Min. Beli di Harga Rp {harga_uji:,.0f}</div>
+                    <div class="kpi-value">TIDAK BISA UNTUNG</div>
+                    <div class="kpi-sub">Harga jual sudah di bawah modal + potongan %. Naikkan harga dulu!</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            info_tgt = (
+                f" • Biar untung Rp {nilai_target:,.0f}/pcs: Min. **{min_beli_target} pcs**"
+                if min_beli_target is not None
+                else ""
+            )
+            st.markdown(
+                f"""
+                <div class="kpi-card kpi-primary">
+                    <div class="kpi-label">Wajib Pasang Min. Beli (Anti Rugi di Rp {harga_uji:,.0f})</div>
+                    <div class="kpi-value">Minimal {min_beli_bep} Pcs</div>
+                    <div class="kpi-sub">Max ACOS: {acos_uji:.1f}%{info_tgt}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
-    if prof_uji < 0 and not res["error"]:
-        selisih_naik = res["harga_bep"] - harga_uji
-        st.warning(
-            f"Harga Rp {harga_uji:,.0f} masih **RUGI Rp {abs(prof_uji):,.0f}/pcs**. "
-            f"Minimal naikkan harga sebesar **Rp {selisih_naik:,.0f}** (jadi **Rp {res['harga_bep']:,.0f}**) agar impas."
+    # Tabel cek untung/rugi untuk beli 1 s/d 6 pcs di harga_uji tersebut
+    cek_qty_rows = []
+    for q_uji in [1, 2, 3, 4, 5, 6, 10]:
+        p_u, m_u, a_u, _, _, _ = simulasi_harga_manual(
+            harga_uji=harga_uji,
+            hpp=hpp_satuan,
+            biaya_packing=biaya_packing,
+            biaya_proses_order=biaya_proses_order,
+            cadangan_retur_paket=cadangan_retur_paket,
+            min_beli=q_uji,
+            p_admin=persen_admin,
+            p_gox=persen_gox,
+            p_pajak=persen_pajak,
+            p_aff=persen_affiliate,
+            p_iklan=persen_iklan,
+            p_voucher=persen_voucher,
         )
+        cek_qty_rows.append(
+            {
+                "Jika Pembeli Beli": f"{q_uji} pcs",
+                "Total Belanja": harga_uji * q_uji,
+                "Beban 1.250 / pcs": biaya_proses_order / q_uji,
+                "Profit / Pcs (Rp)": p_u,
+                "Total Profit / Order (Rp)": p_u * q_uji,
+                "Margin (%)": m_u,
+                "Status": "AMAN (UNTUNG)" if p_u >= 0 else "RUGI",
+            }
+        )
+    st.dataframe(
+        pd.DataFrame(cek_qty_rows)
+        .style.format(
+            {
+                "Total Belanja": "Rp {:,.0f}",
+                "Beban 1.250 / pcs": "Rp {:,.0f}",
+                "Profit / Pcs (Rp)": "Rp {:,.0f}",
+                "Total Profit / Order (Rp)": "Rp {:,.0f}",
+                "Margin (%)": "{:.1f}%",
+            }
+        )
+        .apply(warna_profit, subset=["Profit / Pcs (Rp)", "Total Profit / Order (Rp)", "Margin (%)"]),
+        use_container_width=True,
+        hide_index=True,
+    )
 
 # =========================================================
 # TAB 2: HITUNG MASSAL (BANYAK PRODUK / EXCEL)
 # =========================================================
 with tab2:
     st.markdown(
-        '<div class="section-title">Hitung Harga Jual Banyak Produk / Variasi Sekaligus</div>',
+        '<div class="section-title">Hitung Harga Jual Massal (+ Atur Min. Beli per Produk)</div>',
         unsafe_allow_html=True,
     )
     st.info(
         "Kamu bisa langsung upload file **Master HPP (`master_hpp_shopee.xlsx`)** dari aplikasi laporan profit, "
-        "atau edit langsung daftar produk di tabel bawah ini."
+        "atau edit langsung daftar produk beserta kolom **Min. Beli (Pcs)** di tabel bawah ini."
     )
 
-    b1, b2, b3 = st.columns([1.4, 1.2, 1.0])
+    b1, b2, b3, b4 = st.columns([1.3, 0.75, 1.15, 0.95])
     with b1:
         file_massal = st.file_uploader(
             "Upload Daftar HPP (.xlsx / .csv) — Opsional", type=["xlsx", "csv"]
         )
     with b2:
+        default_min_beli_massal = st.number_input(
+            "Default Min. Beli (Pcs):",
+            min_value=1,
+            max_value=100,
+            value=1,
+            step=1,
+            key="min_beli_massal",
+            help="Bisa diubah beda-beda tiap produk di tabel bawah.",
+        )
+    with b3:
         mode_target_massal = st.radio(
             "Target Untung Massal:",
             ["Nominal Rupiah (Rp)", "Margin Bersih (%)"],
             horizontal=True,
             key="mode_massal",
         )
-    with b3:
+    with b4:
         if mode_target_massal == "Nominal Rupiah (Rp)":
             default_target_massal = st.number_input(
                 "Default Untung / Pcs (Rp):",
                 min_value=0,
-                value=4000,
+                value=3000,
                 step=500,
                 key="val_massal_rp",
             )
@@ -702,6 +866,7 @@ with tab2:
             col_h = cari_kolom(df_in.columns, ["HPP / Pcs (Rp)", "HPP per Pcs (Rp)", "HPP", "Modal"])
             col_i = cari_kolom(df_in.columns, ["Iklan (%)", "Biaya Iklan (%)", "ACOS (%)"])
             col_a = cari_kolom(df_in.columns, ["Affiliate (%)", "Biaya Affiliate (%)"])
+            col_m = cari_kolom(df_in.columns, ["Min. Beli (Pcs)", "Min. Beli", "Min Beli", "Minimal Beli"])
 
             if not col_p or not col_h:
                 st.error("File harus punya minimal kolom 'Nama Produk' dan 'HPP / Pcs (Rp)'.")
@@ -720,6 +885,12 @@ with tab2:
                     value=False,
                 )
 
+            min_beli_col = (
+                parse_rupiah(df_in[col_m]).clip(lower=1).astype(int)
+                if col_m
+                else int(default_min_beli_massal)
+            )
+
             df_base = pd.DataFrame(
                 {
                     "Nama Produk": df_in[col_p].fillna("").astype(str).str.strip(),
@@ -727,6 +898,7 @@ with tab2:
                         df_in[col_v].fillna("-").astype(str).str.strip() if col_v else "-"
                     ),
                     "HPP / Pcs (Rp)": parse_rupiah(df_in[col_h]),
+                    "Min. Beli (Pcs)": min_beli_col,
                     "Iklan (%)": (
                         parse_rupiah(df_in[col_i]) if (col_i and pakai_iklan_file) else float(persen_iklan)
                     ),
@@ -743,17 +915,19 @@ with tab2:
         df_base = pd.DataFrame(
             [
                 {
-                    "Nama Produk": "Legging Anak",
-                    "Variasi": "S - M",
-                    "HPP / Pcs (Rp)": 7000.0,
+                    "Nama Produk": "Sendok Takar / Barang Murah",
+                    "Variasi": "Satuan",
+                    "HPP / Pcs (Rp)": 2500.0,
+                    "Min. Beli (Pcs)": 3,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
                     "Target Untung": float(default_target_massal),
                 },
                 {
-                    "Nama Produk": "Legging Dewasa Rayon",
-                    "Variasi": "Standar",
-                    "HPP / Pcs (Rp)": 12000.0,
+                    "Nama Produk": "Legging Anak",
+                    "Variasi": "S - M",
+                    "HPP / Pcs (Rp)": 7000.0,
+                    "Min. Beli (Pcs)": 2,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
                     "Target Untung": float(default_target_massal),
@@ -762,6 +936,7 @@ with tab2:
                     "Nama Produk": "Legging Dewasa Rayon",
                     "Variasi": "Jumbo",
                     "HPP / Pcs (Rp)": 15000.0,
+                    "Min. Beli (Pcs)": 1,
                     "Iklan (%)": float(persen_iklan),
                     "Affiliate (%)": float(persen_affiliate),
                     "Target Untung": float(default_target_massal),
@@ -778,7 +953,8 @@ with tab2:
 
     massal_key = (
         f"massal_{file_massal.name if file_massal else 'sample'}"
-        f"_{mode_target_massal}_{default_target_massal}_{persen_iklan}_{persen_affiliate}"
+        f"_{default_min_beli_massal}_{mode_target_massal}_{default_target_massal}"
+        f"_{persen_iklan}_{persen_affiliate}"
     )
     edited_massal = st.data_editor(
         df_base,
@@ -786,6 +962,7 @@ with tab2:
         num_rows="dynamic",
         column_config={
             "HPP / Pcs (Rp)": st.column_config.NumberColumn(min_value=0, step=500, format="Rp %d"),
+            "Min. Beli (Pcs)": st.column_config.NumberColumn(min_value=1, max_value=100, step=1, format="%d pcs"),
             "Iklan (%)": st.column_config.NumberColumn(min_value=0.0, max_value=80.0, step=0.5, format="%.1f%%"),
             "Affiliate (%)": st.column_config.NumberColumn(min_value=0.0, max_value=50.0, step=0.5, format="%.1f%%"),
             label_target_col: st.column_config.NumberColumn(
@@ -801,6 +978,7 @@ with tab2:
     hasil_list = []
     for _, row in edited_massal.iterrows():
         hpp_r = float(row["HPP / Pcs (Rp)"]) if pd.notna(row["HPP / Pcs (Rp)"]) else 0.0
+        min_r = max(1, int(row["Min. Beli (Pcs)"])) if pd.notna(row["Min. Beli (Pcs)"]) else 1
         ikl_r = float(row["Iklan (%)"]) if pd.notna(row["Iklan (%)"]) else 0.0
         aff_r = float(row["Affiliate (%)"]) if pd.notna(row["Affiliate (%)"]) else 0.0
         tgt_r = float(row[label_target_col]) if pd.notna(row[label_target_col]) else 0.0
@@ -808,8 +986,9 @@ with tab2:
         r_calc = hitung_rincian_harga(
             hpp=hpp_r,
             biaya_packing=biaya_packing,
-            biaya_proses_pcs=biaya_proses_pcs,
-            cadangan_retur_pcs=cadangan_retur_pcs,
+            biaya_proses_order=biaya_proses_order,
+            cadangan_retur_paket=cadangan_retur_paket,
+            min_beli=min_r,
             p_admin=persen_admin,
             p_gox=persen_gox,
             p_pajak=persen_pajak,
@@ -828,28 +1007,31 @@ with tab2:
                     "Nama Produk": row["Nama Produk"],
                     "Variasi": row["Variasi"],
                     "HPP (Rp)": hpp_r,
-                    "Harga BEP (Anti Rugi)": 0.0,
-                    "Rekomendasi Harga Jual": 0.0,
+                    "Min. Beli": min_r,
+                    "Beban 1.250/pcs": biaya_proses_order / min_r,
+                    "Harga BEP / Pcs": 0.0,
+                    "Rekomendasi Harga / Pcs": 0.0,
                     "Harga Coret": 0.0,
-                    "Total Potongan (Rp)": 0.0,
-                    "Profit Bersih (Rp)": -1.0,
+                    "Profit / Pcs (Rp)": -1.0,
+                    "Profit / Order (Rp)": -1.0,
                     "Margin (%)": 0.0,
                     "Max ACOS (%)": 0.0,
                     "Status": "Persen biaya+margin >= 100%",
                 }
             )
         else:
-            tot_pot = r_calc["total_potongan_persen"] + biaya_packing + biaya_proses_pcs + cadangan_retur_pcs
             hasil_list.append(
                 {
                     "Nama Produk": row["Nama Produk"],
                     "Variasi": row["Variasi"],
                     "HPP (Rp)": hpp_r,
-                    "Harga BEP (Anti Rugi)": r_calc["harga_bep"],
-                    "Rekomendasi Harga Jual": r_calc["harga_jual"],
+                    "Min. Beli": min_r,
+                    "Beban 1.250/pcs": r_calc["biaya_proses_pcs"],
+                    "Harga BEP / Pcs": r_calc["harga_bep"],
+                    "Rekomendasi Harga / Pcs": r_calc["harga_jual"],
                     "Harga Coret": r_calc["harga_coret"],
-                    "Total Potongan (Rp)": tot_pot,
-                    "Profit Bersih (Rp)": r_calc["profit_bersih"],
+                    "Profit / Pcs (Rp)": r_calc["profit_bersih"],
+                    "Profit / Order (Rp)": r_calc["profit_per_order"],
                     "Margin (%)": r_calc["margin_persen"],
                     "Max ACOS (%)": r_calc["max_acos"],
                     "Status": "AMAN",
@@ -866,15 +1048,17 @@ with tab2:
         df_hasil_massal.style.format(
             {
                 "HPP (Rp)": "Rp {:,.0f}",
-                "Harga BEP (Anti Rugi)": "Rp {:,.0f}",
-                "Rekomendasi Harga Jual": "Rp {:,.0f}",
+                "Min. Beli": "{:d} pcs",
+                "Beban 1.250/pcs": "Rp {:,.0f}",
+                "Harga BEP / Pcs": "Rp {:,.0f}",
+                "Rekomendasi Harga / Pcs": "Rp {:,.0f}",
                 "Harga Coret": "Rp {:,.0f}",
-                "Total Potongan (Rp)": "Rp {:,.0f}",
-                "Profit Bersih (Rp)": "Rp {:,.0f}",
+                "Profit / Pcs (Rp)": "Rp {:,.0f}",
+                "Profit / Order (Rp)": "Rp {:,.0f}",
                 "Margin (%)": "{:.1f}%",
                 "Max ACOS (%)": "{:.1f}%",
             }
-        ).apply(warna_profit, subset=["Profit Bersih (Rp)", "Margin (%)"]),
+        ).apply(warna_profit, subset=["Profit / Pcs (Rp)", "Profit / Order (Rp)", "Margin (%)"]),
         use_container_width=True,
         hide_index=True,
     )
